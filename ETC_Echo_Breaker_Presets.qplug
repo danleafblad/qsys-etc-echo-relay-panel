@@ -1,0 +1,380 @@
+-- ETC Echo Breaker Presets
+-- Q-SYS plugin that recalls presets on an ETC Echo relay/breaker panel over HTTP
+-- (POST to http://<ip>/action.cgi). One plugin instance gives you several
+-- configurable preset slots, a drop-down for quick recall, a lockout,
+-- connection status and a response log.
+
+PluginInfo = {
+  Name = "ETC~Echo Breaker Presets",
+  Version = "1.0",
+  BuildVersion = "1.0.0.0",
+  Id = "69344dd4-76dc-43a8-94c5-8726b150a045",
+  Author = "",
+  Description = "Recall ETC Echo panel presets (breakers on/off etc.) over HTTP. Multiple presets per instance."
+}
+
+local MAX_SLOTS = 16
+
+function GetColor(props)
+  return { 0, 94, 155 }
+end
+
+function GetPrettyName(props)
+  return "ETC Echo Breaker Presets\nv" .. PluginInfo.Version
+end
+
+function GetPages(props)
+  return { { name = "Presets" } }
+end
+
+function GetProperties()
+  return {
+    { Name = "Number of Presets", Type = "integer", Min = 1, Max = MAX_SLOTS, Value = 4 },
+    { Name = "Default Space", Type = "integer", Min = 1, Max = 64, Value = 1 },
+    { Name = "HTTP Timeout (s)", Type = "integer", Min = 1, Max = 60, Value = 5 },
+    { Name = "Status Poll Interval (s)", Type = "integer", Min = 0, Max = 3600, Value = 30 },
+    { Name = "Debug Print", Type = "enum", Choices = { "None", "Errors", "All" }, Value = "Errors" },
+  }
+end
+
+function RectifyProperties(props)
+  return props
+end
+
+function GetControls(props)
+  local n = props["Number of Presets"].Value
+  return {
+    -- Connection
+    { Name = "IP Address", ControlType = "Text", UserPin = true, PinStyle = "Both" },
+    { Name = "Status", ControlType = "Indicator", IndicatorType = "Status", UserPin = true, PinStyle = "Output" },
+    { Name = "Last Response", ControlType = "Indicator", IndicatorType = "Text", UserPin = true, PinStyle = "Output" },
+    { Name = "Last Recalled", ControlType = "Indicator", IndicatorType = "Text", UserPin = true, PinStyle = "Output" },
+    { Name = "Busy", ControlType = "Indicator", IndicatorType = "Led", UserPin = true, PinStyle = "Output" },
+    { Name = "Lockout", ControlType = "Button", ButtonType = "Toggle", UserPin = true, PinStyle = "Both" },
+
+    -- Quick recall
+    { Name = "Preset Select", ControlType = "Text", UserPin = true, PinStyle = "Both" },
+    { Name = "Recall Selected", ControlType = "Button", ButtonType = "Trigger", UserPin = true, PinStyle = "Input" },
+    { Name = "Recall By Slot", ControlType = "Knob", ControlUnit = "Integer", Min = 0, Max = MAX_SLOTS, UserPin = true, PinStyle = "Input" },
+
+    -- Per-slot
+    { Name = "Preset Name", ControlType = "Text", Count = n, UserPin = true, PinStyle = "Both" },
+    { Name = "Preset Number", ControlType = "Knob", ControlUnit = "Integer", Min = 1, Max = 64, Count = n, UserPin = true, PinStyle = "Both" },
+    { Name = "Space", ControlType = "Knob", ControlUnit = "Integer", Min = 1, Max = 64, Count = n, UserPin = true, PinStyle = "Both" },
+    { Name = "Recall", ControlType = "Button", ButtonType = "Trigger", Count = n, UserPin = true, PinStyle = "Input" },
+    { Name = "Active", ControlType = "Indicator", IndicatorType = "Led", Count = n, UserPin = true, PinStyle = "Output" },
+  }
+end
+
+function GetControlLayout(props)
+  local n = props["Number of Presets"].Value
+  local layout, graphics = {}, {}
+
+  local function key(name, i)
+    if n > 1 then return name .. " " .. i end
+    return name
+  end
+
+  local W = 600
+  local fontColor = { 255, 255, 255 }
+  local boxFill = { 236, 240, 244 }
+
+  local function label(text, x, y, w, h, align)
+    table.insert(graphics, {
+      Type = "Text", Text = text, Position = { x, y }, Size = { w, h or 16 },
+      FontSize = 11, HTextAlign = align or "Right",
+    })
+  end
+
+  -- Title bar
+  table.insert(graphics, { Type = "GroupBox", Fill = { 0, 94, 155 }, StrokeWidth = 0, Position = { 0, 0 }, Size = { W, 36 } })
+  table.insert(graphics, { Type = "Text", Text = "ETC Echo Breaker Presets", Color = fontColor, FontSize = 16,
+    HTextAlign = "Left", Position = { 12, 6 }, Size = { 380, 24 } })
+
+  -- Connection box
+  local y = 44
+  table.insert(graphics, { Type = "GroupBox", Text = "Connection", Fill = boxFill, StrokeWidth = 1, CornerRadius = 6,
+    HTextAlign = "Left", Position = { 4, y }, Size = { W - 8, 104 } })
+  label("IP Address", 10, y + 22, 90)
+  layout["IP Address"] = { PrettyName = "Connection~IP Address", Style = "Text", Position = { 104, y + 20 }, Size = { 130, 20 }, FontSize = 12 }
+  label("Status", 240, y + 22, 50)
+  layout["Status"] = { PrettyName = "Connection~Status", Style = "Text", Position = { 294, y + 20 }, Size = { 200, 20 }, FontSize = 11 }
+  label("Lockout", 500, y + 22, 50, 16, "Left")
+  layout["Lockout"] = { PrettyName = "Connection~Lockout", Style = "Button", Position = { 552, y + 20 }, Size = { 36, 20 },
+    Color = { 200, 40, 40 }, UnlinkOffColor = true, OffColor = { 120, 120, 120 }, Legend = "LOCK", FontSize = 9 }
+
+  label("Last Recalled", 10, y + 48, 90)
+  layout["Last Recalled"] = { PrettyName = "Connection~Last Recalled", Style = "Text", Position = { 104, y + 46 }, Size = { 390, 20 }, FontSize = 11 }
+  label("Busy", 500, y + 48, 50, 16, "Left")
+  layout["Busy"] = { PrettyName = "Connection~Busy", Style = "Led", Position = { 560, y + 47 }, Size = { 18, 18 }, Color = { 255, 170, 0 } }
+
+  label("Last Response", 10, y + 74, 90)
+  layout["Last Response"] = { PrettyName = "Connection~Last Response", Style = "Text", Position = { 104, y + 72 }, Size = { 484, 20 }, FontSize = 10, HTextAlign = "Left" }
+
+  -- Quick recall box
+  y = 156
+  table.insert(graphics, { Type = "GroupBox", Text = "Quick Recall", Fill = boxFill, StrokeWidth = 1, CornerRadius = 6,
+    HTextAlign = "Left", Position = { 4, y }, Size = { W - 8, 52 } })
+  label("Preset", 10, y + 24, 90)
+  layout["Preset Select"] = { PrettyName = "Quick Recall~Preset Select", Style = "ComboBox", Position = { 104, y + 22 }, Size = { 260, 20 }, FontSize = 12 }
+  layout["Recall Selected"] = { PrettyName = "Quick Recall~Recall Selected", Style = "Button", Legend = "Recall", Position = { 372, y + 22 }, Size = { 80, 20 }, FontSize = 12 }
+  label("By Slot #", 456, y + 24, 70)
+  layout["Recall By Slot"] = { PrettyName = "Quick Recall~Recall By Slot", Style = "Text", Position = { 530, y + 22 }, Size = { 58, 20 }, FontSize = 12 }
+
+  -- Preset table
+  y = 216
+  local rowH = 24
+  table.insert(graphics, { Type = "GroupBox", Text = "Presets", Fill = boxFill, StrokeWidth = 1, CornerRadius = 6,
+    HTextAlign = "Left", Position = { 4, y }, Size = { W - 8, 44 + n * rowH } })
+  local cols = { slot = 10, name = 44, preset = 330, space = 400, recall = 470, active = 556 }
+  local hy = y + 20
+  label("#", cols.slot, hy, 30, 16, "Center")
+  label("Name", cols.name, hy, 280, 16, "Left")
+  label("Preset", cols.preset, hy, 64, 16, "Center")
+  label("Space", cols.space, hy, 64, 16, "Center")
+  label("Recall", cols.recall, hy, 80, 16, "Center")
+  label("Active", cols.active - 10, hy, 40, 16, "Center")
+
+  for i = 1, n do
+    local ry = y + 38 + (i - 1) * rowH
+    local grp = "Slot " .. i .. "~"
+    label(tostring(i), cols.slot, ry + 2, 30, 16, "Center")
+    layout[key("Preset Name", i)]   = { PrettyName = grp .. "Name", Style = "Text", Position = { cols.name, ry }, Size = { 280, 20 }, FontSize = 12, HTextAlign = "Left" }
+    layout[key("Preset Number", i)] = { PrettyName = grp .. "Preset Number", Style = "Text", Position = { cols.preset, ry }, Size = { 64, 20 }, FontSize = 12 }
+    layout[key("Space", i)]         = { PrettyName = grp .. "Space", Style = "Text", Position = { cols.space, ry }, Size = { 64, 20 }, FontSize = 12 }
+    layout[key("Recall", i)]        = { PrettyName = grp .. "Recall", Style = "Button", Legend = "Recall", Position = { cols.recall, ry }, Size = { 80, 20 }, FontSize = 12 }
+    layout[key("Active", i)]        = { PrettyName = grp .. "Active", Style = "Led", Position = { cols.active, ry + 1 }, Size = { 18, 18 }, Color = { 0, 200, 0 } }
+  end
+
+  return layout, graphics
+end
+
+--------------------------------------------------------------------------------
+-- Runtime
+--------------------------------------------------------------------------------
+if Controls then
+  local N          = Properties["Number of Presets"].Value
+  local DEF_SPACE  = Properties["Default Space"].Value
+  local TIMEOUT    = Properties["HTTP Timeout (s)"].Value
+  local POLL_SECS  = Properties["Status Poll Interval (s)"].Value
+  local DEBUG      = Properties["Debug Print"].Value
+
+  -- Status indicator values
+  local OK, COMPROMISED, FAULT, NOT_PRESENT, INITIALIZING = 0, 1, 2, 3, 5
+
+  local function log(level, fmt, ...)
+    if DEBUG == "All" or (DEBUG == "Errors" and level == "error") then
+      print(string.format("[ETC Echo] " .. fmt, ...))
+    end
+  end
+
+  -- Controls with Count > 1 are arrays; with Count == 1 they are single controls.
+  local function slotCtl(name, i)
+    if N > 1 then return Controls[name][i] end
+    return Controls[name]
+  end
+
+  local function setStatus(value, text)
+    Controls["Status"].Value = value
+    Controls["Status"].String = text or ""
+  end
+
+  local function ip()
+    return (Controls["IP Address"].String or ""):match("^%s*(.-)%s*$")
+  end
+
+  local function baseUrl()
+    return "http://" .. ip()
+  end
+
+  local function slotLabel(i)
+    local name = slotCtl("Preset Name", i).String
+    if name == nil or name == "" then name = "Preset " .. i end
+    return name
+  end
+
+  ------------------------------------------------------------------ defaults
+  -- First load: fill in sensible defaults (slot 1 = preset 1, slot 2 = preset 2 ...)
+  local seeded = { [1] = "Breakers Off", [2] = "Breakers On" }
+  for i = 1, N do
+    local nameCtl = slotCtl("Preset Name", i)
+    if nameCtl.String == "" then
+      nameCtl.String = seeded[i] or ("Preset " .. i)
+      slotCtl("Preset Number", i).Value = i
+      slotCtl("Space", i).Value = DEF_SPACE
+    end
+    slotCtl("Active", i).Boolean = false
+  end
+
+  ------------------------------------------------------------------ drop-down
+  local choiceToSlot = {}
+
+  local function rebuildChoices()
+    local choices = {}
+    choiceToSlot = {}
+    for i = 1, N do
+      local text = string.format("%d: %s", i, slotLabel(i))
+      table.insert(choices, text)
+      choiceToSlot[text] = i
+    end
+    local sel = Controls["Preset Select"]
+    local current = sel.String
+    sel.Choices = choices
+    if choiceToSlot[current] == nil then
+      -- Keep the same slot selected if the name changed
+      local idx = tonumber((current or ""):match("^(%d+):"))
+      sel.String = choices[(idx and idx <= N) and idx or 1]
+    end
+  end
+
+  ------------------------------------------------------------------ lockout
+  local function applyLockout()
+    local locked = Controls["Lockout"].Boolean
+    for i = 1, N do slotCtl("Recall", i).IsDisabled = locked end
+    Controls["Recall Selected"].IsDisabled = locked
+  end
+
+  ------------------------------------------------------------------ HTTP queue
+  -- Requests are sent one at a time so rapid presses don't collide on the panel.
+  local queue, busy = {}, false
+
+  local function setBusy(b)
+    busy = b
+    Controls["Busy"].Boolean = b
+  end
+
+  local sendNext
+
+  local function onRecallResponse(job, code, data, err)
+    setBusy(false)
+    local ok = (code ~= nil and code >= 200 and code < 300) and (err == nil or err == "")
+    local summary = string.format("%s  |  HTTP %s  |  %s", os.date("%H:%M:%S"), tostring(code or 0),
+      ok and ((data and data ~= "") and data:gsub("%s+", " ") or "OK") or (err or "No response"))
+    Controls["Last Response"].String = summary
+
+    if ok then
+      setStatus(OK, "Online")
+      for i = 1, N do slotCtl("Active", i).Boolean = (i == job.slot) end
+      Controls["Last Recalled"].String = string.format("%s  (preset %d, space %d)  @ %s",
+        job.name, job.preset, job.space, os.date("%H:%M:%S"))
+      log("info", "Recalled slot %d '%s' preset %d space %d -> %s", job.slot, job.name, job.preset, job.space, tostring(code))
+    else
+      setStatus(FAULT, string.format("Recall failed (%s)", tostring((code and code > 0) and ("HTTP " .. code) or err or "no response")))
+      log("error", "Recall of slot %d '%s' failed: code=%s err=%s data=%s",
+        job.slot, job.name, tostring(code), tostring(err), tostring(data))
+    end
+    sendNext()
+  end
+
+  sendNext = function()
+    if busy or #queue == 0 then return end
+    local job = table.remove(queue, 1)
+    setBusy(true)
+    local body = string.format(
+      '<setlevels><presetaction preset="%d" space="%d" action="activate" /></setlevels>',
+      job.preset, job.space)
+    log("info", "POST %s/action.cgi  %s", baseUrl(), body)
+    HttpClient.Post {
+      Url = baseUrl() .. "/action.cgi",
+      Data = body,
+      Headers = { ["Content-Type"] = "text/plain;charset=UTF-8" },
+      Timeout = TIMEOUT,
+      EventHandler = function(tbl, code, data, err, headers)
+        onRecallResponse(job, code, data, err)
+      end
+    }
+  end
+
+  local function recallSlot(i)
+    if i == nil or i < 1 or i > N then
+      log("error", "Invalid slot %s", tostring(i))
+      return
+    end
+    if Controls["Lockout"].Boolean then
+      Controls["Last Response"].String = os.date("%H:%M:%S") .. "  |  Locked out - recall ignored"
+      return
+    end
+    if ip() == "" then
+      setStatus(NOT_PRESENT, "No IP address set")
+      return
+    end
+    table.insert(queue, {
+      slot   = i,
+      name   = slotLabel(i),
+      preset = math.floor(slotCtl("Preset Number", i).Value),
+      space  = math.floor(slotCtl("Space", i).Value),
+    })
+    sendNext()
+  end
+
+  ------------------------------------------------------------------ status poll
+  local pollTimer = Timer.New()
+
+  local function poll()
+    if ip() == "" then
+      setStatus(NOT_PRESENT, "No IP address set")
+      return
+    end
+    if busy then return end
+    HttpClient.Get {
+      Url = baseUrl() .. "/",
+      Timeout = TIMEOUT,
+      EventHandler = function(tbl, code, data, err)
+        -- Any HTTP response (even 401/404) means the panel is reachable.
+        if code ~= nil and code > 0 then
+          if Controls["Status"].Value ~= OK then setStatus(OK, "Online") end
+        else
+          setStatus(FAULT, "Unreachable" .. ((err and err ~= "") and (" - " .. err) or ""))
+          log("error", "Poll of %s failed: %s", baseUrl(), tostring(err))
+        end
+      end
+    }
+  end
+
+  pollTimer.EventHandler = poll
+
+  local function startPolling()
+    pollTimer:Stop()
+    if POLL_SECS > 0 then
+      poll()
+      pollTimer:Start(POLL_SECS)
+    elseif ip() == "" then
+      setStatus(NOT_PRESENT, "No IP address set")
+    else
+      setStatus(OK, "Ready (polling off)")
+    end
+  end
+
+  ------------------------------------------------------------------ handlers
+  for i = 1, N do
+    slotCtl("Recall", i).EventHandler = function() recallSlot(i) end
+    slotCtl("Preset Name", i).EventHandler = rebuildChoices
+  end
+
+  Controls["Recall Selected"].EventHandler = function()
+    recallSlot(choiceToSlot[Controls["Preset Select"].String])
+  end
+
+  Controls["Recall By Slot"].EventHandler = function(ctl)
+    local i = math.floor(ctl.Value)
+    if i >= 1 then
+      recallSlot(i)
+      ctl.Value = 0 -- reset so the same slot can be fired again
+    end
+  end
+
+  Controls["Lockout"].EventHandler = applyLockout
+
+  Controls["IP Address"].EventHandler = function()
+    queue = {}
+    setStatus(INITIALIZING, "Connecting...")
+    startPolling()
+  end
+
+  ------------------------------------------------------------------ init
+  setBusy(false)
+  rebuildChoices()
+  applyLockout()
+  setStatus(INITIALIZING, "Starting...")
+  startPolling()
+end

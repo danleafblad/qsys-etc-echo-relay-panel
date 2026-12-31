@@ -25,7 +25,7 @@ A Q-SYS plugin that recalls presets on an ETC Echo relay/breaker panel over HTTP
 - **IP Address**: the panel's IP address
 - **Status**: Online, Unreachable, Recall failed, and so on
 - **Last Recalled**: the last preset recalled successfully, with a timestamp
-- **Last Response**: the HTTP code and body of the panel's reply
+- **Last Response**: the result of the last recall, including the panel's HTTP reply if it sends one
 - **Busy**: lit while a request is in flight
 - **Lockout**: a toggle that blocks every recall
 
@@ -54,7 +54,9 @@ Content-Type: text/plain;charset=UTF-8
 
 Requests, including status polls, go out one at a time with a short pause between them, so the panel never receives overlapping requests from the plugin.
 
-If the panel gives no HTTP reply (for example "Empty reply from server" or a timeout), the recall is retried, up to 3 attempts in total. Turning on Lockout cancels queued recalls and retries.
+The panel carries out a recall and then closes the connection without sending an HTTP reply. Q-SYS reports this as "Empty reply from server". The plugin treats it as a successful send and does not repeat the recall. It means the panel accepted the request, not that the breakers are confirmed to have moved.
+
+If the recall times out or can't connect, it is retried, up to 3 attempts in total. Turning on Lockout cancels queued recalls and retries.
 
 The status poll is a `GET /`. Any HTTP response, including 401 or 404, counts as Online. A missed poll is rechecked after a second, and Status changes to Unreachable only after 3 misses in a row.
 

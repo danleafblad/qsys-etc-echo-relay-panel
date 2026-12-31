@@ -6,8 +6,8 @@
 
 PluginInfo = {
   Name = "ETC~Echo Breaker Presets",
-  Version = "1.1",
-  BuildVersion = "1.1.0.0",
+  Version = "1.2",
+  BuildVersion = "1.2.0.0",
   Id = "69344dd4-76dc-43a8-94c5-8726b150a045",
   Author = "",
   Description = "Recall ETC Echo panel presets (breakers on/off etc.) over HTTP. Multiple presets per instance."
@@ -271,11 +271,14 @@ if Controls then
       return
     end
 
-    local ok = code >= 200 and code < 300 and (err == nil or err == "")
+    -- The panel's action.cgi carries out the recall, then closes the connection
+    -- without sending any HTTP reply. That is its normal behaviour, not a failure.
+    local noReply = code == 0 and (err or ""):lower():find("empty reply", 1, true) ~= nil
+    local ok = noReply or (code >= 200 and code < 300 and (err == nil or err == ""))
     local reason = (err and err ~= "") and err or "No response"
 
-    -- No HTTP reply at all: activating the same preset again is harmless, so retry.
-    if code == 0 and job.attempt < MAX_ATTEMPTS and not Controls["Lockout"].Boolean then
+    -- Timeout or connection failure: activating the same preset again is harmless, so retry.
+    if code == 0 and not noReply and job.attempt < MAX_ATTEMPTS and not Controls["Lockout"].Boolean then
       Controls["Last Response"].String = string.format("%s  |  %s - retrying (%d of %d)",
         os.date("%H:%M:%S"), reason, job.attempt + 1, MAX_ATTEMPTS)
       log("error", "Recall of slot %d attempt %d failed: %s", job.slot, job.attempt, reason)
@@ -286,8 +289,8 @@ if Controls then
 
     Controls["Busy"].Boolean = false
     Controls["Last Response"].String = string.format("%s  |  %s  |  %s", os.date("%H:%M:%S"),
-      code > 0 and ("HTTP " .. code) or "No HTTP reply",
-      ok and ((data and data ~= "") and data:gsub("%s+", " ") or "OK") or reason)
+      noReply and "Sent" or code > 0 and ("HTTP " .. code) or "No HTTP reply",
+      noReply and "Accepted by panel (it sends no reply)" or ok and ((data and data ~= "") and data:gsub("%s+", " ") or "OK") or reason)
 
     if ok then
       pollMisses = 0

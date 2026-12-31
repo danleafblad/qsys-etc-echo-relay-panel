@@ -52,4 +52,10 @@ Content-Type: text/plain;charset=UTF-8
 <setlevels><presetaction preset="N" space="S" action="activate" /></setlevels>
 ```
 
-Requests go out one at a time, so the panel never receives overlapping requests. The status poll is a `GET /`. Any HTTP response, including 401 or 404, counts as Online.
+Requests, including status polls, go out one at a time with a short pause between them, so the panel never receives overlapping requests from the plugin.
+
+If the panel gives no HTTP reply (for example "Empty reply from server" or a timeout), the recall is retried, up to 3 attempts in total. Turning on Lockout cancels queued recalls and retries.
+
+The status poll is a `GET /`. Any HTTP response, including 401 or 404, counts as Online. A missed poll is rechecked after a second, and Status changes to Unreachable only after 3 misses in a row.
+
+**Active** and **Last Recalled** show the last recall this plugin sent successfully. They are not read back from the panel, so changes made elsewhere do not appear.

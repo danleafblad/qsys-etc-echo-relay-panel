@@ -6,8 +6,8 @@
 
 PluginInfo = {
   Name = "ETC~Echo Breaker Presets",
-  Version = "1.0",
-  BuildVersion = "1.0.0.0",
+  Version = "1.1",
+  BuildVersion = "1.1.0.0",
   Id = "69344dd4-76dc-43a8-94c5-8726b150a045",
   Author = "",
   Description = "Recall ETC Echo panel presets (breakers on/off etc.) over HTTP. Multiple presets per instance."
@@ -228,54 +228,98 @@ if Controls then
   end
 
   ------------------------------------------------------------------ lockout
+  local cancelRecalls -- drops queued recalls and pending retries
+
   local function applyLockout()
     local locked = Controls["Lockout"].Boolean
     for i = 1, N do slotCtl("Recall", i).IsDisabled = locked end
     Controls["Recall Selected"].IsDisabled = locked
+    if locked then cancelRecalls() end
   end
 
   ------------------------------------------------------------------ HTTP queue
-  -- Requests are sent one at a time so rapid presses don't collide on the panel.
-  local queue, busy = {}, false
+  -- The panel's web server is small, so only one request (recall OR status poll)
+  -- is ever outstanding, with a short pause between requests.
+  local REQUEST_GAP  = 0.3 -- seconds between requests
+  local RETRY_DELAY  = 1   -- seconds before a retry
+  local MAX_ATTEMPTS = 3   -- tries before a recall or the connection is called failed
 
-  local function setBusy(b)
-    busy = b
-    Controls["Busy"].Boolean = b
+  local queue = {}
+  local inFlight, pollPending, pollMisses = false, false, 0
+  local sendNext, sendPoll
+
+  cancelRecalls = function()
+    if #queue == 0 then return end
+    queue = {}
+    Controls["Busy"].Boolean = false
+    Controls["Last Response"].String = os.date("%H:%M:%S") .. "  |  Locked out - pending recalls cancelled"
   end
 
-  local sendNext
+  -- Free the connection after a pause, then send whatever is waiting.
+  local function release(delay)
+    Timer.CallAfter(function()
+      inFlight = false
+      sendNext()
+    end, delay or REQUEST_GAP)
+  end
 
   local function onRecallResponse(job, code, data, err)
-    setBusy(false)
-    local ok = (code ~= nil and code >= 200 and code < 300) and (err == nil or err == "")
-    local summary = string.format("%s  |  HTTP %s  |  %s", os.date("%H:%M:%S"), tostring(code or 0),
-      ok and ((data and data ~= "") and data:gsub("%s+", " ") or "OK") or (err or "No response"))
-    Controls["Last Response"].String = summary
+    code = math.floor(tonumber(code) or 0)
+    if job.url ~= baseUrl() then -- IP address changed while waiting
+      Controls["Busy"].Boolean = false
+      release()
+      return
+    end
+
+    local ok = code >= 200 and code < 300 and (err == nil or err == "")
+    local reason = (err and err ~= "") and err or "No response"
+
+    -- No HTTP reply at all: activating the same preset again is harmless, so retry.
+    if code == 0 and job.attempt < MAX_ATTEMPTS and not Controls["Lockout"].Boolean then
+      Controls["Last Response"].String = string.format("%s  |  %s - retrying (%d of %d)",
+        os.date("%H:%M:%S"), reason, job.attempt + 1, MAX_ATTEMPTS)
+      log("error", "Recall of slot %d attempt %d failed: %s", job.slot, job.attempt, reason)
+      table.insert(queue, 1, job)
+      release(RETRY_DELAY)
+      return
+    end
+
+    Controls["Busy"].Boolean = false
+    Controls["Last Response"].String = string.format("%s  |  %s  |  %s", os.date("%H:%M:%S"),
+      code > 0 and ("HTTP " .. code) or "No HTTP reply",
+      ok and ((data and data ~= "") and data:gsub("%s+", " ") or "OK") or reason)
 
     if ok then
+      pollMisses = 0
       setStatus(OK, "Online")
       for i = 1, N do slotCtl("Active", i).Boolean = (i == job.slot) end
       Controls["Last Recalled"].String = string.format("%s  (preset %d, space %d)  @ %s",
         job.name, job.preset, job.space, os.date("%H:%M:%S"))
-      log("info", "Recalled slot %d '%s' preset %d space %d -> %s", job.slot, job.name, job.preset, job.space, tostring(code))
+      log("info", "Recalled slot %d '%s' preset %d space %d -> %d", job.slot, job.name, job.preset, job.space, code)
     else
-      setStatus(FAULT, string.format("Recall failed (%s)", tostring((code and code > 0) and ("HTTP " .. code) or err or "no response")))
-      log("error", "Recall of slot %d '%s' failed: code=%s err=%s data=%s",
-        job.slot, job.name, tostring(code), tostring(err), tostring(data))
+      setStatus(FAULT, string.format("Recall failed (%s)", code > 0 and ("HTTP " .. code) or reason))
+      log("error", "Recall of slot %d '%s' failed: code=%d err=%s data=%s",
+        job.slot, job.name, code, tostring(err), tostring(data))
     end
-    sendNext()
+    release()
   end
 
   sendNext = function()
-    if busy or #queue == 0 then return end
+    if inFlight then return end
+    if #queue == 0 then
+      if pollPending then sendPoll() end
+      return
+    end
     local job = table.remove(queue, 1)
-    setBusy(true)
+    job.attempt = job.attempt + 1
+    inFlight = true
+    Controls["Busy"].Boolean = true
     local body = string.format(
       '<setlevels><presetaction preset="%d" space="%d" action="activate" /></setlevels>',
       job.preset, job.space)
-    log("info", "POST %s/action.cgi  %s", baseUrl(), body)
+    log("info", "POST %s/action.cgi  %s", job.url, body)
     HttpClient.Post {
-      Url = baseUrl() .. "/action.cgi",
+      Url = job.url .. "/action.cgi",
       Data = body,
       Headers = { ["Content-Type"] = "text/plain;charset=UTF-8" },
       Timeout = TIMEOUT,
@@ -303,6 +347,8 @@ if Controls then
       name   = slotLabel(i),
       preset = math.floor(slotCtl("Preset Number", i).Value),
       space  = math.floor(slotCtl("Space", i).Value),
+      url    = baseUrl(),
+      attempt = 0,
     })
     sendNext()
   end
@@ -315,17 +361,39 @@ if Controls then
       setStatus(NOT_PRESENT, "No IP address set")
       return
     end
-    if busy then return end
+    pollPending = true -- sent now, or as soon as the connection is free
+    sendNext()
+  end
+
+  sendPoll = function()
+    pollPending = false
+    if ip() == "" then return end
+    inFlight = true
+    local url = baseUrl()
     HttpClient.Get {
-      Url = baseUrl() .. "/",
+      Url = url .. "/",
       Timeout = TIMEOUT,
       EventHandler = function(tbl, code, data, err)
+        if url ~= baseUrl() then -- IP address changed while waiting
+          release()
+          return
+        end
         -- Any HTTP response (even 401/404) means the panel is reachable.
-        if code ~= nil and code > 0 then
+        if (tonumber(code) or 0) > 0 then
+          pollMisses = 0
           if Controls["Status"].Value ~= OK then setStatus(OK, "Online") end
+          release()
+          return
+        end
+        -- Re-check quickly; only report a fault after several misses in a row.
+        pollMisses = pollMisses + 1
+        log("error", "Poll of %s failed (%d): %s", url, pollMisses, tostring(err))
+        if pollMisses < MAX_ATTEMPTS then
+          pollPending = true
+          release(RETRY_DELAY)
         else
           setStatus(FAULT, "Unreachable" .. ((err and err ~= "") and (" - " .. err) or ""))
-          log("error", "Poll of %s failed: %s", baseUrl(), tostring(err))
+          release()
         end
       end
     }
@@ -367,12 +435,14 @@ if Controls then
 
   Controls["IP Address"].EventHandler = function()
     queue = {}
+    pollPending, pollMisses = false, 0
+    Controls["Busy"].Boolean = false
     setStatus(INITIALIZING, "Connecting...")
     startPolling()
   end
 
   ------------------------------------------------------------------ init
-  setBusy(false)
+  Controls["Busy"].Boolean = false
   rebuildChoices()
   applyLockout()
   setStatus(INITIALIZING, "Starting...")

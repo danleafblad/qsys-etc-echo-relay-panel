@@ -6,8 +6,8 @@
 
 PluginInfo = {
   Name = "ETC~Echo Breaker Presets",
-  Version = "1.2",
-  BuildVersion = "1.2.0.0",
+  Version = "1.3",
+  BuildVersion = "1.3.0.0",
   Id = "69344dd4-76dc-43a8-94c5-8726b150a045",
   Author = "",
   Description = "Recall ETC Echo panel presets (breakers on/off etc.) over HTTP. Multiple presets per instance."
@@ -243,10 +243,69 @@ if Controls then
   local REQUEST_GAP  = 0.3 -- seconds between requests
   local RETRY_DELAY  = 1   -- seconds before a retry
   local MAX_ATTEMPTS = 3   -- tries before a recall or the connection is called failed
+  local VERIFY_DELAY = 1   -- seconds after a recall before reading the state back
+  local VERIFY_RETRY = 2   -- seconds between read-backs that don't match yet
+  local STATE_TIMEOUT = math.max(TIMEOUT, 15) -- the panel can take over 4 s to report its state
 
   local queue = {}
   local inFlight, pollPending, pollMisses = false, false, 0
-  local sendNext, sendPoll
+  local sendNext, sendPoll, poll
+  local pollInFlight = false
+
+  local panelState = {}  -- [space] = active preset, as last reported by the panel
+  local verify           -- recall waiting to be confirmed: { job, tries }
+  local recallFault      -- recall the panel did not carry out: { space, seen, text }
+
+  -- The Active LEDs only ever show what the panel reported.
+  local function updateActive()
+    for i = 1, N do
+      local space  = math.floor(slotCtl("Space", i).Value)
+      local preset = math.floor(slotCtl("Preset Number", i).Value)
+      slotCtl("Active", i).Boolean = (panelState[space] == preset)
+    end
+  end
+
+  -- Reply: <info space="1" name="Space 1" active_preset="2" ... /> per space;
+  -- unused entries have space="0". Returns nil if nothing usable was found.
+  local function parseState(data)
+    local state, found = {}, false
+    for attrs in (data or ""):gmatch("<info(%s.-)/>") do
+      local space  = tonumber(attrs:match('%sspace="(%d+)"'))
+      local preset = tonumber(attrs:match('%sactive_preset="(%d+)"'))
+      if space and preset and space > 0 then
+        state[space], found = preset, true
+      end
+    end
+    return found and state or nil
+  end
+
+  local function setResponse(a, b)
+    Controls["Last Response"].String = string.format("%s  |  %s  |  %s", os.date("%H:%M:%S"), a, b)
+  end
+
+  -- Compare the latest panel state with the recall that is waiting for confirmation.
+  local function checkVerify()
+    if verify == nil then return end
+    local job, seen = verify.job, panelState[verify.job.space]
+    if seen == job.preset then
+      verify = nil
+      setResponse("Confirmed", string.format("Panel reports preset %d active in space %d", job.preset, job.space))
+      Controls["Last Recalled"].String = string.format("%s  (preset %d, space %d)  @ %s",
+        job.name, job.preset, job.space, os.date("%H:%M:%S"))
+      log("info", "Confirmed slot %d '%s'", job.slot, job.name)
+      return
+    end
+    verify.tries = verify.tries + 1
+    if verify.tries < MAX_ATTEMPTS then
+      Timer.CallAfter(function() poll() end, VERIFY_RETRY)
+      return
+    end
+    verify = nil
+    local shows = seen and ("preset " .. seen) or "no such space"
+    recallFault = { space = job.space, seen = seen, text = string.format("Preset %d not active", job.preset) }
+    setResponse("Not confirmed", string.format("Sent preset %d, but panel reports %s for space %d", job.preset, shows, job.space))
+    log("error", "Slot %d '%s' not confirmed: panel reports %s", job.slot, job.name, shows)
+  end
 
   cancelRecalls = function()
     if #queue == 0 then return end
@@ -267,6 +326,7 @@ if Controls then
     code = math.floor(tonumber(code) or 0)
     if job.url ~= baseUrl() then -- IP address changed while waiting
       Controls["Busy"].Boolean = false
+      pollPending = true
       release()
       return
     end
@@ -287,19 +347,16 @@ if Controls then
       return
     end
 
-    Controls["Busy"].Boolean = false
-    Controls["Last Response"].String = string.format("%s  |  %s  |  %s", os.date("%H:%M:%S"),
-      noReply and "Sent" or code > 0 and ("HTTP " .. code) or "No HTTP reply",
-      noReply and "Accepted by panel (it sends no reply)" or ok and ((data and data ~= "") and data:gsub("%s+", " ") or "OK") or reason)
-
+    Controls["Busy"].Boolean = #queue > 0
     if ok then
       pollMisses = 0
       setStatus(OK, "Online")
-      for i = 1, N do slotCtl("Active", i).Boolean = (i == job.slot) end
-      Controls["Last Recalled"].String = string.format("%s  (preset %d, space %d)  @ %s",
-        job.name, job.preset, job.space, os.date("%H:%M:%S"))
-      log("info", "Recalled slot %d '%s' preset %d space %d -> %d", job.slot, job.name, job.preset, job.space, code)
+      setResponse("Sent", string.format("Checking that preset %d is active...", job.preset))
+      verify, recallFault = { job = job, tries = 0 }, nil
+      Timer.CallAfter(function() poll() end, VERIFY_DELAY)
+      log("info", "Sent slot %d '%s' preset %d space %d", job.slot, job.name, job.preset, job.space)
     else
+      setResponse(code > 0 and ("HTTP " .. code) or "No HTTP reply", reason)
       setStatus(FAULT, string.format("Recall failed (%s)", code > 0 and ("HTTP " .. code) or reason))
       log("error", "Recall of slot %d '%s' failed: code=%d err=%s data=%s",
         job.slot, job.name, code, tostring(err), tostring(data))
@@ -353,48 +410,77 @@ if Controls then
       url    = baseUrl(),
       attempt = 0,
     })
+    Controls["Busy"].Boolean = true
     sendNext()
   end
 
   ------------------------------------------------------------------ status poll
   local pollTimer = Timer.New()
 
-  local function poll()
+  poll = function()
     if ip() == "" then
       setStatus(NOT_PRESENT, "No IP address set")
       return
     end
+    if pollInFlight then return end
     pollPending = true -- sent now, or as soon as the connection is free
     sendNext()
   end
 
+  -- Asks for the active preset of every space (what the panel's Presets page does).
   sendPoll = function()
     pollPending = false
     if ip() == "" then return end
-    inFlight = true
+    inFlight, pollInFlight = true, true
     local url = baseUrl()
-    HttpClient.Get {
-      Url = url .. "/",
-      Timeout = TIMEOUT,
+    HttpClient.Post {
+      Url = url .. "/action.cgi",
+      Data = "<setlevels><get_space_info /></setlevels>",
+      Headers = { ["Content-Type"] = "text/plain;charset=UTF-8" },
+      Timeout = STATE_TIMEOUT,
       EventHandler = function(tbl, code, data, err)
+        pollInFlight = false
         if url ~= baseUrl() then -- IP address changed while waiting
+          pollPending = true
           release()
           return
         end
-        -- Any HTTP response (even 401/404) means the panel is reachable.
-        if (tonumber(code) or 0) > 0 then
+        code = math.floor(tonumber(code) or 0)
+
+        if code > 0 then -- any HTTP response means the panel is reachable
           pollMisses = 0
-          if Controls["Status"].Value ~= OK then setStatus(OK, "Online") end
+          local state = code >= 200 and code < 300 and parseState(data) or nil
+          panelState = state or {}
+          updateActive()
+          if state then
+            checkVerify()
+            -- A recall fault clears once the panel's state moves on.
+            if recallFault and state[recallFault.space] ~= recallFault.seen then recallFault = nil end
+            if recallFault then
+              setStatus(FAULT, recallFault.text)
+            elseif Controls["Status"].Value ~= OK then
+              setStatus(OK, "Online")
+            end
+          else
+            if verify then setResponse("Not confirmed", "Sent, but the panel's state could not be read") end
+            verify = nil
+            setStatus(COMPROMISED, string.format("Online, no preset feedback (HTTP %d)", code))
+            log("error", "No preset state in reply from %s: code=%d data=%s", url, code, tostring(data))
+          end
           release()
           return
         end
+
         -- Re-check quickly; only report a fault after several misses in a row.
         pollMisses = pollMisses + 1
-        log("error", "Poll of %s failed (%d): %s", url, pollMisses, tostring(err))
+        log("error", "Status request to %s failed (%d): %s", url, pollMisses, tostring(err))
         if pollMisses < MAX_ATTEMPTS then
           pollPending = true
           release(RETRY_DELAY)
         else
+          if verify then setResponse("Not confirmed", "Sent, but the panel's state could not be read") end
+          verify, panelState = nil, {}
+          updateActive() -- state unknown: all LEDs off
           setStatus(FAULT, "Unreachable" .. ((err and err ~= "") and (" - " .. err) or ""))
           release()
         end
@@ -406,20 +492,16 @@ if Controls then
 
   local function startPolling()
     pollTimer:Stop()
-    if POLL_SECS > 0 then
-      poll()
-      pollTimer:Start(POLL_SECS)
-    elseif ip() == "" then
-      setStatus(NOT_PRESENT, "No IP address set")
-    else
-      setStatus(OK, "Ready (polling off)")
-    end
+    poll()
+    if POLL_SECS > 0 then pollTimer:Start(POLL_SECS) end
   end
 
   ------------------------------------------------------------------ handlers
   for i = 1, N do
     slotCtl("Recall", i).EventHandler = function() recallSlot(i) end
     slotCtl("Preset Name", i).EventHandler = rebuildChoices
+    slotCtl("Preset Number", i).EventHandler = updateActive
+    slotCtl("Space", i).EventHandler = updateActive
   end
 
   Controls["Recall Selected"].EventHandler = function()
@@ -439,6 +521,8 @@ if Controls then
   Controls["IP Address"].EventHandler = function()
     queue = {}
     pollPending, pollMisses = false, 0
+    verify, recallFault, panelState = nil, nil, {}
+    updateActive()
     Controls["Busy"].Boolean = false
     setStatus(INITIALIZING, "Connecting...")
     startPolling()

@@ -1,6 +1,6 @@
-# Q-SYS Plugin: ETC Echo Breaker Presets
+# ETC Echo Relay Panel – Q-SYS Plugin
 
-A Q-SYS plugin that recalls presets on an ETC Echo relay/breaker panel over HTTP. A single plugin instance can hold up to 16 named preset slots (for example "Breakers Off" and "Breakers On"), so you don't need one script per preset.
+A Q-SYS plugin that recalls presets on an ETC Echo Relay Panel (ERP) over HTTP. In Designer it is called **Echo Breaker Presets**. A single plugin instance can hold up to 16 named preset slots (for example "Breakers Off" and "Breakers On"), so you don't need one script per preset.
 
 ## Install
 

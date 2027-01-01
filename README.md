@@ -1,6 +1,6 @@
 # ETC Echo Relay Panel – Q-SYS Plugin
 
-A Q-SYS plugin that recalls presets on an ETC Echo Relay Panel (ERP) over HTTP. In Designer it is called **Echo Breaker Presets**. A single plugin instance can hold up to 16 named preset slots (for example "Breakers Off" and "Breakers On"), so you don't need one script per preset.
+A Q-SYS plugin that recalls presets on an ETC Echo Relay Panel (ERP) over HTTP. A single plugin instance can hold up to 16 named preset slots (for example "Breakers Off" and "Breakers On"), so you don't need one script per preset.
 
 > **Warning: this plugin switches real electrical power.**
 > - Do not use it for life safety or emergency lighting.
@@ -21,9 +21,9 @@ The plugin sends commands over plain HTTP with no login. Keep the panel on a pro
 
 ## Install
 
-1. Copy `ETC_Echo_Breaker_Presets.qplug` to `Documents\QSC\Q-Sys Designer\Plugins`.
+1. Copy `ETC_Echo_Relay_Panel.qplug` to `Documents\QSC\Q-Sys Designer\Plugins`.
 2. Restart Q-SYS Designer.
-3. Drag the plugin onto the schematic from **Schematic Library → Plugins → ETC → Echo Breaker Presets**.
+3. Drag the plugin onto the schematic from **Schematic Library → Plugins → ETC → Echo Relay Panel**.
 4. Enter the panel's IP address in the **IP Address** field.
 
 ## Properties

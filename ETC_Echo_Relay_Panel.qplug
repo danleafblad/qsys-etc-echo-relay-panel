@@ -1,16 +1,16 @@
--- ETC Echo Breaker Presets
--- Q-SYS plugin that recalls presets on an ETC Echo relay/breaker panel over HTTP
+-- ETC Echo Relay Panel
+-- Q-SYS plugin that recalls presets on an ETC Echo Relay Panel (ERP) over HTTP
 -- (POST to http://<ip>/action.cgi). One plugin instance gives you several
 -- configurable preset slots, a drop-down for quick recall, a lockout,
 -- connection status and a response log.
 
 PluginInfo = {
-  Name = "ETC~Echo Breaker Presets",
+  Name = "ETC~Echo Relay Panel",
   Version = "1.3.1",
   BuildVersion = "1.3.1.0",
   Id = "69344dd4-76dc-43a8-94c5-8726b150a045",
   Author = "Dan Leafblad",
-  Description = "Recall ETC Echo panel presets (breakers on/off etc.) over HTTP. Multiple presets per instance."
+  Description = "Recall ETC Echo Relay Panel (ERP) presets (breakers on/off etc.) over HTTP. Multiple presets per instance."
 }
 
 local MAX_SLOTS = 16
@@ -20,7 +20,7 @@ function GetColor(props)
 end
 
 function GetPrettyName(props)
-  return "ETC Echo Breaker Presets\nv" .. PluginInfo.Version
+  return "ETC Echo Relay Panel\nv" .. PluginInfo.Version
 end
 
 function GetPages(props)
@@ -88,7 +88,7 @@ function GetControlLayout(props)
 
   -- Title bar
   table.insert(graphics, { Type = "GroupBox", Fill = { 0, 94, 155 }, StrokeWidth = 0, Position = { 0, 0 }, Size = { W, 36 } })
-  table.insert(graphics, { Type = "Text", Text = "ETC Echo Breaker Presets", Color = fontColor, FontSize = 16,
+  table.insert(graphics, { Type = "Text", Text = "ETC Echo Relay Panel", Color = fontColor, FontSize = 16,
     HTextAlign = "Left", Position = { 12, 6 }, Size = { 380, 24 } })
 
   -- Connection box

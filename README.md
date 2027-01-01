@@ -2,6 +2,23 @@
 
 A Q-SYS plugin that recalls presets on an ETC Echo Relay Panel (ERP) over HTTP. In Designer it is called **Echo Breaker Presets**. A single plugin instance can hold up to 16 named preset slots (for example "Breakers Off" and "Breakers On"), so you don't need one script per preset.
 
+> **Warning: this plugin switches real electrical power.**
+> - Do not use it for life safety or emergency lighting.
+> - Do not use it to make a circuit safe to work on. The plugin's **Lockout** only blocks recalls sent from the plugin. It does not stop the panel, or anything else, from turning a circuit on. Follow proper electrical lockout/tagout procedures.
+> - Check which circuits each preset controls before you connect it to a button, schedule or other automation.
+> - The **Active** LEDs show what the panel reports, not a measurement of each breaker.
+
+## Tested on
+
+- **Panel:** ETC Echo Relay Panel (firmware version not recorded)
+- **Q-SYS Designer:** 10.4.1
+
+The plugin uses the same HTTP requests as the panel's own web page, so a panel firmware update could change or break them. If you use it with another firmware version, please open an issue with your results.
+
+## Network security
+
+The plugin sends commands over plain HTTP with no login. Keep the panel on a protected control network, away from guest or public networks.
+
 ## Install
 
 1. Copy `ETC_Echo_Breaker_Presets.qplug` to `Documents\QSC\Q-Sys Designer\Plugins`.
@@ -73,3 +90,9 @@ About a second after a recall, the plugin reads the state back. If the panel sti
 The **Active** LEDs show only what the panel reports, so they follow changes made elsewhere at the next poll. If the state can't be read, they turn off. The report is the panel's own record of the active preset, not a measurement of each breaker.
 
 A missed read is repeated after a second, and Status changes to Unreachable only after 3 misses in a row.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
+
+This is an independent project, not made, endorsed or supported by ETC or Q-SYS.
